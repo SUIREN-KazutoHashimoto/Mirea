@@ -162,6 +162,24 @@ export function mountSeriesNavigation({node,body,meta,item,api,esc,open,isCurren
     ready,
     get navigationState(){const {context,busy}=core.state;return {busy,hasPrevious:order?order.canMove(context,item.id,-1):Boolean(context?.items?.[context.currentIndex-1]),hasNext:order?order.canMove(context,item.id,1):Boolean(context?.items?.[context.currentIndex+1])};},
     preloadNext(){const context=core.state.context;if(enabled&&!order?.modes.shuffle)preload(context?.items?.[context.currentIndex+1]??(order?.modes.repeat==='series'?context?.items?.[0]:null));},
+    handoffQueue(){
+      const {context,enabled}=core.state;
+      const ids=context?.items?.filter(asset=>['audio','video'].includes(asset.kind)).map(asset=>asset.id)??[item.id];
+      const repeat=order?.modes.repeat??'off';
+      if(!order?.modes.shuffle||!context?.series)return {queue:[...new Set(ids.includes(item.id)?ids:[item.id])],continuous:enabled,repeat};
+      // Follow the current shuffled history and remaining bag without
+      // consuming a transition on the sending player.
+      const previous=[],next=[],seen=new Set([item.id]);
+      for(const [direction,result] of [[-1,previous],[1,next]]){
+        const simulation=order.fork();let current=item.id;
+        while(result.length<ids.length){
+          const planned=simulation.plan(context,current,direction);
+          if(!planned||seen.has(planned.target.id)||!planned.commit())break;
+          current=planned.target.id;seen.add(current);result.push(current);
+        }
+      }
+      return {queue:[...previous.reverse(),item.id,...next],continuous:enabled,repeat};
+    },
     get modeState(){return {...(order?.modes??{repeat:'off',shuffle:false}),hasSeries:Boolean(core.state.context?.series)};},
     setModes(value){if(!order)return;loopEpoch++;order.setModes(value);onModes(order.modes);onEnabled(true);core.setEnabled(true);},
     get canContinue(){return core.state.canContinue;},

@@ -24,6 +24,8 @@
 | MEDIA_DIR | 未設定 | 原本・配信用メディアを分離。設定前に移行が必要。空文字不可 |
 | HTTPS_KEY_FILE | 未設定 | 直接HTTPSの秘密鍵PEM。CERTと同時に指定 |
 | HTTPS_CERT_FILE | 未設定 | 直接HTTPSのサーバー証明書チェーンPEM |
+| MIREA_RADIO_ENABLED | `0`（無効） | `1` のときだけWeb版の[ラジオ](../radio.md)と配信APIを有効化。切り替えには再起動が必要で、保存済みデータはそのまま |
+| MIREA_RADIO_STATIONS | `1`（ラジオ全体が有効な場合） | 旧試験局だけを使う場合は `0` |
 | CORS_ORIGINS | `https://localhost` | カンマ区切りの許可Origin。Android同梱画面用の既定値を含む |
 | FFMPEG_PATH | Linux: `/usr/bin/ffmpeg`、他: 同梱版 | 実行バイナリの明示指定 |
 | FFPROBE_PATH | Linux: `/usr/bin/ffprobe`、他: 同梱版 | FFmpegと整合する解析バイナリを指定 |
@@ -103,6 +105,7 @@ healthcheckはコンテナ内の `127.0.0.1` へ接続し、TLSを使う場合�
 | RECOVERY_INTERVAL_MINUTES | intervalMinutes | 5分。1〜1440 |
 | RECOVERY_RETENTION_DAYS | retentionDays | 30日。7〜365 |
 | RECOVERY_RESERVE_MIB | reserveMiB | 512MiB。64〜1048576 |
+| RECOVERY_AUTOMATIC_BUDGET_MIB | automaticBudgetMiB | 16384MiB、64〜1048576（自動実行時のみ適用） |
 
 自動保全はDB・鍵・設定・保存先の識別情報だけを保存します。作品本体・表紙・プレビュー・モデルの重みはコピーせず、ホスト側のバックアップと組み合わせます。保持期間は容量上限ではなく、手動・更新前の復旧点と最新2件は自動削除しません。自動保全は平文の機密データを含みます。
 
@@ -129,3 +132,7 @@ healthcheckはコンテナ内の `127.0.0.1` へ接続し、TLSを使う場合�
 管理画面では常駐モデル数1〜3、文脈2048〜32768 token、出力512〜16384 token（文脈以下）、起動待ち30〜600秒、未使用解放10〜600秒、一時容量128〜32768 MiB、解析可能時間帯、機能別モデルも設定します。メモリー予算は推論予約の上限で、OS全体のRAM使用量を保証する値ではありません。
 
 実行コードの配置は起動環境で指定します。AI_RUNTIME_DIRは既定のai/binを変更し、AI_MUSIC_PYTHONは管理者が準備した専用Pythonを指定します。AI_EXECUTORはLinuxの非特権推論ランチャーの明示配置です。モデルや利用者の書き込み可能なデータ領域へ実行コードを置きません。AI_VULKAN_RENDER_NODEはコンテナへ割り当てた1個のDRM renderデバイスを指定します。CPUだけなら不要です。
+
+### 実験的なサビ区間の補正
+
+`MIREA_CHORUS_REFINEMENT_ENABLED=1` を設定し、サーバーを再起動（Composeはコンテナを再作成）すると、新規の音楽構造解析で実験的なサビ補正を試せます。未設定・`0`・その他の値は従来の解析を使用します。保存済みの解析結果は変わりません。サビ境界は推定値で、歌唱がないことや曲中MCの安全性を示すものではありません。

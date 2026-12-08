@@ -26,7 +26,7 @@ export async function packageServer({projectRoot=root,outputDirectory=join(root,
     }
     // Only inference adapter code and manifests are distributable. Models and installed runtimes are separate.
     await mkdir(join(destination,'ai'));
-    for(const file of ['music.py','neighborhood.py','collect-notices.py','music-requirements.txt','runtime-versions.json','executor.c','README.md'])await cp(join(projectRoot,'ai',file),join(destination,'ai',file));
+    for(const file of ['music.py','neighborhood.py','chorus_refinement.py','collect-notices.py','music-requirements.txt','runtime-versions.json','executor.c','README.md'])await cp(join(projectRoot,'ai',file),join(destination,'ai',file));
     await writeFile(join(destination,'release-manifest.json'),JSON.stringify({name:'Mirea',release:label,version:pkg.version,commit},null,2)+'\n');
     execFileSync(process.platform==='win32'?join(process.env.SystemRoot??'C:/Windows','System32','tar.exe'):'tar',['-czf',archive,'-C',staging,name],{windowsHide:true});
     const sha256=createHash('sha256').update(await readFile(archive)).digest('hex');

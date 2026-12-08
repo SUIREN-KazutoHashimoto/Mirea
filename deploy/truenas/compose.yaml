@@ -3,9 +3,10 @@
 # until the previous server is stopped and a full backup exists.
 services:
   mirea:
-    image: ghcr.io/suiren-kazutohashimoto/mirea:2.4.1beta
+    image: ghcr.io/suiren-kazutohashimoto/mirea:3.0.0beta
     user: "1000:1000"
     environment:
+      MIREA_CHORUS_REFINEMENT_ENABLED: "0"
       HOST: 0.0.0.0
       PORT: "3000"
       NODE_ENV: production
@@ -17,6 +18,7 @@ services:
       UPLOAD_CHUNK_BYTES: "8388608"
       ALLOW_REGISTRATION: "true"
       ANALYTICS_ENABLED: "true"
+      MIREA_RADIO_ENABLED: "0"
       SERVER_ADMIN_USER_IDS: ""
     volumes:
       - type: bind

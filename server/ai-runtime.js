@@ -44,6 +44,7 @@ export function createAiRuntime({root=AI_RUNTIME_ROOT,settings,fetcher=fetch,spa
   const sessions=new Map(),starting=new Map(),auxiliary=new Map(),retiring=new Set();let closing=false;
   const musicPython=process.env.AI_MUSIC_PYTHON??join(root,'music','venv',process.platform==='win32'?'Scripts':'bin','python'+suffix);
   const musicScript=fileURLToPath(new URL('../ai/music.py',import.meta.url));
+  const refineChoruses=process.env.MIREA_CHORUS_REFINEMENT_ENABLED==='1';
   const executable=(name,backend='cpu')=>name==='whisper-cli'
     ?join(root,backend==='vulkan'?'whisper-vulkan':'whisper',...(process.platform==='win32'?['Release']:[]),name+suffix)
     :join(root,name==='mirea-music'?'music':'llama-'+backend,name+suffix);
@@ -171,7 +172,7 @@ export function createAiRuntime({root=AI_RUNTIME_ROOT,settings,fetcher=fetch,spa
     },
     async structure(model,audio,{signal,folder}) {
       const path=join(folder,'music-request.json');
-      await writeFile(path,JSON.stringify({input:audio,models:model.folder,stems:join(model.stems.folder,model.stems.files[0].name),threads:settings().threads}),{mode:0o600});
+      await writeFile(path,JSON.stringify({input:audio,models:model.folder,stems:join(model.stems.folder,model.stems.files[0].name),threads:settings().threads,...(refineChoruses?{refineChoruses:true}:{})}),{mode:0o600});
       const seconds=(await stat(audio)).size/(44100*8),reservation=1536*1024**2+seconds*8*1024**2;
       return withAuxiliary(reservation,async()=>JSON.parse(await runAiProcess(musicPython,[musicScript,path],{signal,cwd:folder,maxOutput:2*1024*1024,root})));
     },
