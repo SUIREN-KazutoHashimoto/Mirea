@@ -105,6 +105,8 @@ def run(request):
     del separated, separator, mix, checkpoint, audio
     Architecture = load_architecture()
     totals = None
+    refine = request.get("refineChoruses") is True
+    chorus_votes = None
     files = sorted(Path(request["models"]).glob("harmonix-fold*.pth"))
     if len(files) != 8:
         raise RuntimeError("Music ensemble is incomplete")
@@ -118,6 +120,11 @@ def run(request):
             # uses bounded neighbor tensors; it never constructs an NxN matrix.
             outputs = model(torch.from_numpy(specs)[None])
             values = [outputs.logits_section[0], outputs.logits_function[0], outputs.logits_beat[0]]
+            if refine:
+                vote = (values[1].argmax(0) == 9).numpy()
+                if chorus_votes is None:
+                    chorus_votes = np.zeros(vote.shape, dtype=np.uint8)
+                chorus_votes += vote
             if totals is None:
                 totals = [value.clone() for value in values]
             else:
@@ -144,6 +151,10 @@ def run(request):
     beats, _ = find_peaks(beat, distance=24, height=.19)
     intervals = np.diff(beats) / 100
     bpm = float(np.median(60/intervals)) if len(intervals) else None
+    if refine:
+        from chorus_refinement import refine_choruses
+        segments, _ = refine_choruses(segments, function, chorus_votes / len(files),
+                                      beats / 100, specs, duration, labels)
     return {"bpm": bpm, "segments": segments}
 
 if __name__ == "__main__":

@@ -1,3 +1,7 @@
+import { createPlaybackHandoff,handoffContext } from './playback-handoff.js';
+import {openRadio} from './radio.js';
+import {renderMediaCard} from './media-card.js';
+import {openStationDirectory,openStationLink} from './radio-stations.js';
 import {mountErrorDiagnostics,openErrorDiagnostics,recordClientError} from './error-diagnostics.js';
 import {patchCollection} from './collection-patch.js';
 import {openAbout} from './about.js';
@@ -42,7 +46,7 @@ import { createTheme } from './theme.js';
 import { openSettings } from './settings.js';
 import { createViewerScreen } from './viewer-shell.js';
 import {createCatalogClient} from './catalog-client.js';
-import { initializeNativePlayback,openNativePlayback,refreshNativePlayback } from './native-playback.js';
+import { initializeNativePlayback,openNativePlayback,refreshNativePlayback,pauseNativeForRadio } from './native-playback.js';
 import { NativePlayer,nativePlayerAvailable } from './native-player-bridge.js';
 import { mountVideoPlayer } from './video-player.js';
 import {loadVideoNavigation} from './video-navigation.js';
@@ -143,7 +147,7 @@ const bytes = n => n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` :
 const date = timestamp => new Intl.DateTimeFormat('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(timestamp);
 let config = { allowRegistration: true, maxUploadBytes: 2147483648, maxBookPages: 1000, maxImageBytes: 100 * 1024 * 1024 };
 let shelves = [], items = [], activeShelf = null, filter = 'all', search = '', sort = 'recent', loadGeneration = 0;
-let libraryPanels,sortScope='';
+let libraryPanels,sortScope='',playbackHandoff;
 const sortContext=()=>({server:getEndpoint()||location.origin,userId:getSession()?.user.id,shelfId:activeShelf,seriesId:activeSeries,playlistId:activePlaylist,history:historyMode});
 const sortPreferences=createCollectionSortPreferences({context:sortContext});
 function refreshCollectionSort(){const key=collectionSortKey(sortContext());if(key===sortScope)return;sortScope=key;sort=sortPreferences.load(activeSeries&&activeSeries!=='ungrouped'||activePlaylist&&activePlaylist!=='index'?'series':'recent');}
@@ -270,9 +274,16 @@ function dialog(title, body, extraClass = '') {
   return node;
 }
 
+window.addEventListener('hashchange',()=>{
+  if(!native&&config.radioStations&&getSession()?.token&&!isOfflineSession()&&document.querySelector('#nav-radio'))
+    openStationLink({dialog,api,authenticatedBlob,sessionRevision,beforeListen:pauseNativeForRadio,crossfadeCapable:config.radioCrossfade,volumeScope:getSession()?.user?.id??''});
+});
+
 mountErrorDiagnostics({dialog,send:(reports,{id})=>api('/diagnostics/batches',{method:'POST',body:{id,reports}})});
 
 function renderAuth(register = false) {
+  playbackHandoff?.dispose();playbackHandoff=null;
+  document.querySelector('dialog.radio-dialog[open]')?.close();
   libraryPanels?.dispose();libraryPanels=null;sortScope='';
   clearPlaybackPresentation();
   collectionDrop?.();collectionDrop=null;
@@ -294,7 +305,7 @@ function renderAuth(register = false) {
       <label>パスワード<input name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" minlength="${register?12:1}" maxlength="128" placeholder="${register?'12文字以上':'パスワード'}" required></label>
       <label class="confirm-row remember-login"><input name="remember" type="checkbox" checked>ログイン状態を保持する（最長30日間）</label><small class="muted">共用端末ではチェックを外してください。パスワードは保存しません。</small>
       <p class="form-error" role="alert" hidden></p><button class="button primary auth-submit" type="submit">${register ? 'アカウントを作成する' : 'ログインする'}${icon('arrow')}</button>
-    </form><p class="auth-switch">${register ? 'すでにアカウントをお持ちですか？' : 'はじめてご利用ですか？'} <button class="text-button" id="switch-auth">${register ? 'ログイン' : 'アカウントを作成'}</button></p><a class="auth-apk" href="${esc(currentApkUrl())}" target="_blank" rel="noopener noreferrer">${icon('download')} Android版の入手先</a><div class="auth-note">${icon('shelf')} 本棚ごとに、共有する相手を選べます。</div></div></section></main>`;
+    </form><p class="auth-switch">${register ? 'すでにアカウントをお持ちですか？' : 'はじめてご利用ですか？'} <button class="text-button" id="switch-auth">${register ? 'ログイン' : 'アカウントを作成'}</button></p><a class="auth-apk" href="${esc(currentApkUrl())}" target="_blank" rel="noopener noreferrer">${icon('download')} Android版APKをダウンロード</a><div class="auth-note">${icon('shelf')} 本棚ごとに、共有する相手を選べます。</div></div></section></main>`;
   const switchButton = document.querySelector('#switch-auth');
   switchButton.hidden = !register && !config.allowRegistration;
   switchButton.onclick = () => renderAuth(!register);
@@ -354,11 +365,33 @@ function renderShell() {
     <footer class="library-footer"><span class="footer-brand" role="img" aria-label="Mirea">${brandMarkup()}</span><span>あなたの物語が、ここにある。</span></footer></div></main></div>`;
   const versionLabel=document.createElement('small');versionLabel.className='server-version';versionLabel.textContent='サーバー '+(config.version??'—');root.querySelector('.sidebar>.brand').after(versionLabel);
   libraryPanels=mountLibraryPanels({root});
+  if(!native&&config.playbackHandoff&&globalThis.isSecureContext&&!isOfflineSession()){
+    const scope=sessionRevision(),host=getEndpoint();
+    playbackHandoff?.dispose();
+    playbackHandoff=createPlaybackHandoff({api,dialog,toast,eligible:()=>Boolean(getSession()?.token)&&!isOfflineSession()&&sessionRevision()===scope&&getEndpoint()===host,
+      open:async(payload,queueId,signal)=>{
+        const queue=payload.queue.map(row=>row.id);
+        const ok=await openViewer(payload.item,{location:{startMs:payload.positionMs},autoplay:false,playlistId:null,
+          transferred:{queue,queueId,continuous:payload.continuous,repeat:payload.repeat,rate:payload.rate},canOpen:()=>!signal.aborted});
+        const viewer=[...document.querySelectorAll('.viewer-screen')].find(node=>node.dataset.assetId===payload.item.id&&node.open);
+        return ok&&!signal.aborted?viewer?.activeMedia?.video:null;
+      }});
+    playbackHandoff.mount(root.querySelector('.content-wrap'));
+  }else{playbackHandoff?.dispose();playbackHandoff=null;}
   const bulkSeries=document.createElement('button');bulkSeries.className='button secondary';bulkSeries.textContent='シリーズを選んで移動・削除';bulkSeries.onclick=()=>openSeriesBulk({dialog,api,esc,shelves,activeShelf:series.find(s=>s.id===activeSeries)?.shelfId??activeShelf,onChanged:refresh,isCurrent:catalogContext().current});bulkSeries.classList.add('bulk-series');root.querySelector('.collection-series-actions').append(bulkSeries);
   const clearHistory=document.createElement('button');clearHistory.id='clear-history';clearHistory.className='button secondary';clearHistory.textContent='閲覧履歴をすべて非表示';clearHistory.onclick=async()=>{if(!confirm('閲覧履歴の表示をすべて消しますか？閲覧記録と続き位置は残り、再度閲覧した作品は履歴に戻ります。'))return;try{await api('/history',{method:'DELETE'});cacheRecentHistory([]);await refresh();}catch(error){report(error);}};root.querySelector('.collection-history-actions').append(clearHistory);
   if(user.defaultCredentialWarning){const warning=document.createElement('button');warning.className='button danger initial-admin-warning';warning.textContent='初期管理者のメールアドレスとパスワードを変更してください';warning.onclick=showSettings;root.querySelector('.content-wrap').prepend(warning);}
   document.querySelector('#add-shelf').onclick = openCreateShelf;
   const playlistNav=document.createElement('button');playlistNav.id='nav-playlists';playlistNav.className='nav-item';playlistNav.innerHTML=icon('library')+'<span>プレイリスト</span>';playlistNav.onclick=()=>openPlaylistView();document.querySelector('#recent-history').after(playlistNav);
+  if(!native && (config.radioEnabled||config.radioStations) && !isOfflineSession()){
+    const radioNav=document.createElement('button');radioNav.id='nav-radio';radioNav.className='nav-item';
+    radioNav.innerHTML=icon('audio')+'<span>ラジオ</span>';
+    const radioOptions={dialog,api,authenticatedBlob,sessionRevision,beforeListen:pauseNativeForRadio,crossfadeCapable:config.radioCrossfade,pilotAvailable:config.radioEnabled,fmCapabilities:config.radioFm,dynamicMc:config.radioDynamic,autodj:config.radioAutodj,volumeScope:getSession()?.user?.id??'',
+      renderSongCard:(item,selection)=>renderMediaCard(item,{esc,icon,bytes,date,progressLabel,selection}),loadThumbnails,esc};
+    radioNav.onclick=()=>{appDrawer?.close();(config.radioStations?openStationDirectory:openRadio)(radioOptions);};
+    if(config.radioStations)openStationLink(radioOptions);
+    playlistNav.after(radioNav);
+  }
   const playlistContext=document.createElement('div');playlistContext.className='playlist-context';playlistContext.hidden=true;document.querySelector('.collection-caption').before(playlistContext);
   document.querySelector('#nav-all').onclick = () => selectShelf(null);
   document.querySelector('#open-upload').onclick = openUpload;
@@ -634,9 +667,8 @@ function renderItems(animate=false) {
     }
     const item=entry.item;
     if(item.pending)return `<article class="media-card pending-card" data-asset-id="${item.id}" aria-disabled="true"><div class="card-art pending-art">${icon(item.kind==='video'?'video':item.kind==='audio'?'audio':'book')}<span>${item.state==='uploading'?'アップロード中':esc(processingLabel(item.processing))}</span></div><div class="card-content"><span class="card-shelf">${esc(item.shelfName)}</span><h3>${esc(item.title)}</h3><p class="muted">処理が完了すると開けます</p><progress max="100" value="${Math.max(0,Math.min(100,Number(item.processing?.percent)||0))}" aria-label="後処理の進捗"></progress></div></article>`;
-    const isBook = !isTimedKind(item.kind);
-    const label = item.originalPlayback?'原本':item.kind === 'image-book' ? `画像・${item.pageCount}ページ` : item.kind === 'epub' ? 'EPUB' : item.kind === 'pdf' ? 'PDF' : item.kind === 'audio' ? 'AAC / M4A' : item.mimeType === 'video/mp4' ? 'MP4' : 'WebM';
-    return `<article class="media-card"><button class="card-open" data-open="${item.id}" aria-haspopup="${native?'dialog':'menu'}" aria-description="長押し、右クリック、またはShift+F10で作品メニューを開きます" ${item.kind==='video'&&(!shelves.find(s=>s.id===item.shelfId)?.private||activeShelf===item.shelfId) ? `data-preview-id="${item.id}"` : ''} aria-label="${esc(item.title)}を${isBook?'読む':'再生する'}"><div class="card-art actual-cover ${isBook ? 'book-cover' : item.kind==='audio' ? 'audio-cover' : 'video-cover'}"><img data-local-thumbnail="${item.id}" data-thumbnail="${esc(item.thumbnailUrl)}" alt="${esc(item.title)}のサムネイル"><span class="cover-placeholder">${icon(isBook ? 'book' : item.kind==='audio' ? 'audio' : 'video')}<span>表紙を読み込んでいます…</span></span><span class="media-type">${item.kind === 'image-book' ? 'IMAGE BOOK' : item.kind==='epub' ? 'EPUB' : isBook ? 'PDF' : item.kind==='audio' ? 'AUDIO' : 'VIDEO'}</span><span class="card-open-label">${isBook ? '本を開く' : '再生する'} ${icon('arrow')}</span></div><div class="card-content"><span class="card-shelf">${icon('shelf')}${esc(item.shelfName)}</span><h3>${esc(item.title)}</h3><div class="card-meta"><span>${label} <span class="meta-dot">·</span> ${bytes(item.size)}</span><span>${date(historyMode?item.lastSeenAt:item.createdAt)}</span></div><div class="card-progress">${esc(progressLabel(item,item.progress))}</div>${item.originalPlayback?'<small class="muted">原本で再生可能 · '+esc(({queued:'変換待ち',running:'変換中',failed:'変換に失敗',incomplete:'変換未完了'})[item.processingState]??'変換未完了')+'</small>':''}</div></button></article>`;
+    return renderMediaCard(item,{esc,icon,bytes,date,progressLabel,native,
+      allowPreview:item.kind==='video'&&(!shelves.find(s=>s.id===item.shelfId)?.private||activeShelf===item.shelfId),seenAt:historyMode?item.lastSeenAt:undefined});
   }).join(''));
   node.querySelectorAll('[data-open]').forEach(button => { button.onclick = () => openViewer((historyMode?historyRows:items).find(i => i.id === button.dataset.open)); });
   node.querySelectorAll('[data-open-series]').forEach(button=>button.onclick=()=>openLibrarySeries(button.dataset.openSeries));
@@ -769,7 +801,7 @@ function deleteItem(item) {
     catch (error) { const box = node.querySelector('.form-error'); box.textContent = error.message; box.hidden = false; node.querySelector('#confirm-delete').disabled = false; }
   };
 }
-async function openViewer(item,{location:targetLocation,startAtBeginning=false,autoplay=true,background=false,playbackOrder,reuseScreen,canOpen=()=>true,commitOpen=()=>true,playlistId=activePlaylist&&activePlaylist!=='index'?activePlaylist:null}={}) {
+async function openViewer(item,{location:targetLocation,startAtBeginning=false,autoplay=true,background=false,playbackOrder,transferred,reuseScreen,canOpen=()=>true,commitOpen=()=>true,playlistId=activePlaylist&&activePlaylist!=='index'?activePlaylist:null}={}) {
   if(!canOpen())return false;
   if(!item||item.offlineUnavailable)return;
   if(!item.shelfId){try{const cached=await(await offlineCatalog()).load(offlinePartition(getEndpoint(),getSession().user.id));const known=cached?.items?.find(i=>i.id===item.id);if(known)item={...known,...item,shelfId:known.shelfId};}catch{/* Content authorization still runs on the server. */}}
@@ -789,7 +821,7 @@ async function openViewer(item,{location:targetLocation,startAtBeginning=false,a
   const backgroundContinuation=background || Boolean(reuseScreen?.isMinimized);
   const progressActor=getSession()?.user.id,progressServer=getEndpoint();
   const playbackScope=progressServer+'|'+progressActor;
-  const order=isTimedKind(item.kind)?playbackOrder?.scope===playbackScope?playbackOrder:createPlaybackOrder({scope:playbackScope,modes:loadPlaybackModes(localStorage,playbackScope)}):null;
+  const order=isTimedKind(item.kind)?playbackOrder?.scope===playbackScope?playbackOrder:createPlaybackOrder({scope:playbackScope,modes:transferred?{repeat:transferred.repeat,shuffle:false}:loadPlaybackModes(localStorage,playbackScope)}):null;
   const isPdf = item.mimeType === 'application/pdf';
   const reusing=Boolean(reuseScreen?.isConnected&&reuseScreen.open);
   const finishNavigation=reusing?()=>libraryHistory.update():libraryHistory.begin();
@@ -814,7 +846,8 @@ async function openViewer(item,{location:targetLocation,startAtBeginning=false,a
   const tracker = trackAsset(item.id);
   let cleanup,progress,downloaded,preloader,unclaimedMedia,suspendedReading=false;
   const discardUnclaimed=()=>{if(!unclaimedMedia)return;unclaimedMedia.stream.dispose();unclaimedMedia.video.removeAttribute('src');unclaimedMedia.video.load();unclaimedMedia=null;};
-  const seriesNavigation=mountSeriesNavigation({node,body,meta:assetMeta,item,api:libraryRead,esc,open:(target,options)=>openViewer(target,{...options,playlistId}),loadContext:()=>playlistId?playlistPlaybackContext(playlistId,item.id):libraryRead(`/items/${item.id}/series`),preload:target=>preloader?.preload(target),order,onModes:value=>savePlaybackModes(localStorage,playbackScope,value),enabled:seriesContinuous,onEnabled:value=>{seriesContinuous=value;},
+  const seriesNavigation=mountSeriesNavigation({node,body,meta:assetMeta,item,api:libraryRead,esc,open:(target,options)=>openViewer(target,{...options,playlistId,transferred}),loadContext:()=>transferred?
+      api('/playback-handoff/queue',{method:'POST',body:{ids:transferred.queue},diagnostics:false}).then(({items})=>handoffContext(items,item.id,transferred.queueId)):playlistId?playlistPlaybackContext(playlistId,item.id):libraryRead(`/items/${item.id}/series`),preload:target=>preloader?.preload(target),order,onModes:value=>savePlaybackModes(localStorage,playbackScope,value),enabled:transferred?.continuous??seriesContinuous,onEnabled:value=>{seriesContinuous=value;},
     isCurrent:()=>validAsset()&&getSession()?.user.id===progressActor && getEndpoint()===progressServer,isActive:()=>!native && isTimedKind(item.kind) || nativeAppActive && !document.hidden,beforeMove:()=>progress?.checkpoint()});
 
   const progressBar=document.createElement('div');progressBar.className='resume-toolbar';
@@ -914,7 +947,7 @@ async function openViewer(item,{location:targetLocation,startAtBeginning=false,a
       }).catch(()=>{});
       const video = player.video;
       const stopAiPlayer=mountAiPlayer({body,tools:assetTools,item,video,api,openDetails:()=>openAiDetails(item)});
-      let stopResume=()=>{};
+      let stopResume=()=>{},stopHandoff=()=>{};
       const backgroundOptions={key:progressServer+'|'+progressActor+'|'+item.id,id:item.id,loadArtwork:async(_state,signal)=>{
         if(getSession()?.user.id!==progressActor||getEndpoint()!==progressServer)return null;
         const saved=await downloadedThumbnail(item.id).catch(()=>null);if(signal.aborted||getSession()?.user.id!==progressActor||getEndpoint()!==progressServer)return null;
@@ -923,11 +956,15 @@ async function openViewer(item,{location:targetLocation,startAtBeginning=false,a
         if(item.kind==='video')api(`/items/${item.id}/replay-heatmap`).then(value=>player.setHeatmap(value)).catch(()=>{/* Playback never depends on aggregate availability. */});
       const videoProgress=bindVideoProgress(video,progress,{waitForMetadata:Boolean(retained)});
       const stopNavigation=item.kind==='video'?loadVideoNavigation({id:item.id,api,blob:authenticatedBlob,set:player.setNavigation,isCurrent:()=>node.isConnected&&getSession()?.user.id===progressActor&&getEndpoint()===progressServer}):()=>{};
-      cleanup=({preserveMedia=false}={})=>{stopAiPlayer();stopResume();coverRequest.abort();stopNetworkQuality?.();stopNavigation();videoProgress();stream?.dispose({preserveMedia});player.dispose({preserveMedia});if(coverUrl)URL.revokeObjectURL(coverUrl);};cleanup.restart=()=>videoProgress.restart();
+      cleanup=({preserveMedia=false}={})=>{stopAiPlayer();stopResume();stopHandoff();coverRequest.abort();stopNetworkQuality?.();stopNavigation();videoProgress();stream?.dispose({preserveMedia});player.dispose({preserveMedia});if(coverUrl)URL.revokeObjectURL(coverUrl);};cleanup.restart=()=>videoProgress.restart();
       unclaimedMedia=null;
       // Do not start a hidden candidate before the user can still cancel it.
       let started=false;
-      startMedia=()=>{if(started)return;started=true;player.activate();node.activeMedia={video,body};stopResume=bindPlaybackResume(video,item);node.bindBackground(video,backgroundOptions);tracker?.video(video,player.surface);seriesNavigation.bindVideo(video,{autoplay});};
+      startMedia=()=>{if(started)return;started=true;player.activate();node.activeMedia={video,body};stopResume=bindPlaybackResume(video,item);node.bindBackground(video,backgroundOptions);tracker?.video(video,player.surface);seriesNavigation.bindVideo(video,{autoplay});
+        if(transferred&&Number.isFinite(transferred.rate))video.playbackRate=transferred.rate;
+        if(shelf&&!shelf.private&&!offlineLibrary)stopHandoff=playbackHandoff?.bind({media:video,item,tools:assetTools,current:()=>validAsset()&&node.activeMedia?.video===video,
+          queue:async()=>{await seriesNavigation.ready;return seriesNavigation.handoffQueue();}})??(()=>{});
+      };
       if(downloaded){
         video.src=downloaded.url(0);
         tracker?.quality({selectedQuality:downloaded.manifest.files[0].quality??'download',actualQuality:downloaded.manifest.files[0].quality??'download',streamKind:'download'});
